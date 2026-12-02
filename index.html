@@ -1191,7 +1191,6 @@
             currentTiltDeg: 0,
             gyroPermissionRequested: false,
             lastDecodedVin: '',
-            vinScannerReader: null,
             vinScannerStream: null,
             vinScannerLibraryPromise: null,
             vinScannerAttempt: 0,
@@ -1199,6 +1198,9 @@
             vinScannerErrorShown: false,
             vinScannerCanvas: null,
             vinScannerOcrPromise: null,
+            vinScannerBarcodeDetector: null,
+            vinScannerAutoTimer: null,
+            vinScannerFrameDecodeBusy: false,
             vinScannerTorchMode: 'off',
             cameraVideoRotation: 0,
             fullscreenUnavailable: false,
@@ -1784,6 +1786,10 @@
 
         function closeVinScanner(focusVinInput = false) {
             state.vinScannerAttempt++;
+            if (state.vinScannerAutoTimer) {
+                clearTimeout(state.vinScannerAutoTimer);
+                state.vinScannerAutoTimer = null;
+            }
             const video = document.getElementById('vin-scanner-video');
             const stream = state.vinScannerStream || video.srcObject;
             state.vinScannerStream = null;
@@ -1797,10 +1803,6 @@
                 }
             }
             state.vinScannerTorchMode = 'off';
-            if (state.vinScannerReader) {
-                state.vinScannerReader.stopContinuousDecode();
-                state.vinScannerReader = null;
-            }
             stopVinScannerStream(stream);
             video.pause();
             video.srcObject = null;
@@ -1927,18 +1929,47 @@
             startVinScanner();
         }
 
-        async function captureVinFrameNow() {
+        async function captureVinFrameNow(automatic = false) {
+            if (state.vinScannerFrameDecodeBusy) {
+                if (!automatic) {
+                    document.getElementById('vin-scanner-status').textContent = 'A barcode check is already in progress. Try again in a moment.';
+                }
+                return false;
+            }
+
+            state.vinScannerFrameDecodeBusy = true;
+            const attempt = state.vinScannerAttempt;
+            try {
+                return await decodeVinFrame(automatic, attempt);
+            } catch (error) {
+                if (attempt === state.vinScannerAttempt) {
+                    document.getElementById('vin-scanner-status').textContent = 'Could not read this camera frame. Keep the barcode steady, or try Capture & Decode.';
+                }
+                return false;
+            } finally {
+                state.vinScannerFrameDecodeBusy = false;
+                if (!automatic && !document.getElementById('vin-scanner-modal').classList.contains('hidden')) {
+                    const button = document.getElementById('vin-capture-decode-btn');
+                    button.disabled = false;
+                    button.textContent = 'Capture & Decode';
+                }
+            }
+        }
+
+        async function decodeVinFrame(automatic, attempt) {
             const video = document.getElementById('vin-scanner-video');
             const status = document.getElementById('vin-scanner-status');
             const button = document.getElementById('vin-capture-decode-btn');
             if (!video.videoWidth || !video.videoHeight) {
-                status.textContent = 'Camera is still starting. Hold steady and try Capture & Decode again.';
-                return;
+                if (!automatic) status.textContent = 'Camera is still starting. Hold steady and try Capture & Decode again.';
+                return false;
             }
 
-            button.disabled = true;
-            button.textContent = 'Scanning…';
-            status.textContent = 'Capturing and trying full frame, barcode crops, and contrast variants…';
+            if (!automatic) {
+                button.disabled = true;
+                button.textContent = 'Scanning…';
+                status.textContent = 'Checking the camera frame for a VIN barcode or QR code…';
+            }
             const orientedFrame = getOrientedCameraFrame(video, state.cameraVideoRotation);
             const frameSource = orientedFrame.source;
             const frameWidth = orientedFrame.width;
@@ -1946,10 +1977,14 @@
 
             if ('BarcodeDetector' in window) {
                 try {
-                    const detector = new BarcodeDetector({
-                        formats: ['code_128', 'code_39', 'pdf417', 'qr_code', 'data_matrix', 'aztec', 'codabar']
-                    });
+                    if (!state.vinScannerBarcodeDetector) {
+                        state.vinScannerBarcodeDetector = new BarcodeDetector({
+                            formats: ['code_128', 'code_39', 'pdf417', 'qr_code', 'data_matrix', 'aztec', 'codabar']
+                        });
+                    }
+                    const detector = state.vinScannerBarcodeDetector;
                     const barcodes = await detector.detect(frameSource);
+                    if (attempt !== state.vinScannerAttempt) return false;
                     for (const barcode of barcodes) {
                         const vin = getVinFromBarcode(barcode.rawValue);
                         if (vin) {
@@ -1958,70 +1993,72 @@
                             input.value = vin;
                             handleVinInput(vin);
                             showToast('VIN scanned — decoding');
-                            return;
+                            return true;
                         }
                     }
                 } catch (error) {}
             }
 
-            try {
-                await loadVinOcrLibrary();
-                const canvas = state.vinScannerCanvas || document.createElement('canvas');
-                state.vinScannerCanvas = canvas;
-                const context = canvas.getContext('2d', { willReadFrequently: true });
-                const ocrRegions = [
-                    { x: 0, y: 0, w: frameWidth, h: frameHeight },
-                    { x: frameWidth * 0.08, y: frameHeight * 0.28, w: frameWidth * 0.84, h: frameHeight * 0.44 },
-                    { x: frameWidth * 0.14, y: frameHeight * 0.34, w: frameWidth * 0.72, h: frameHeight * 0.28 },
-                    { x: frameWidth * 0.10, y: frameHeight * 0.42, w: frameWidth * 0.80, h: frameHeight * 0.22 }
-                ];
+            if (!automatic) {
+                try {
+                    await loadVinOcrLibrary();
+                    const canvas = state.vinScannerCanvas || document.createElement('canvas');
+                    state.vinScannerCanvas = canvas;
+                    const context = canvas.getContext('2d', { willReadFrequently: true });
+                    const ocrRegions = [
+                        { x: 0, y: 0, w: frameWidth, h: frameHeight },
+                        { x: frameWidth * 0.08, y: frameHeight * 0.28, w: frameWidth * 0.84, h: frameHeight * 0.44 },
+                        { x: frameWidth * 0.14, y: frameHeight * 0.34, w: frameWidth * 0.72, h: frameHeight * 0.28 },
+                        { x: frameWidth * 0.10, y: frameHeight * 0.42, w: frameWidth * 0.80, h: frameHeight * 0.22 }
+                    ];
 
-                for (const region of ocrRegions) {
-                    await new Promise(resolve => requestAnimationFrame(resolve));
-                    canvas.width = 2400;
-                    canvas.height = 1350;
-                    context.fillStyle = '#fff';
-                    context.fillRect(0, 0, canvas.width, canvas.height);
-                    context.drawImage(frameSource, region.x, region.y, region.w, region.h, 0, 0, canvas.width, canvas.height);
-
-                    const variants = ['normal', 'contrast', 'threshold'];
-                    for (const variant of variants) {
-                        if (variant !== 'normal') {
-                            const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
-                            for (let i = 0; i < pixels.data.length; i += 4) {
-                                const gray = (pixels.data[i] * 299 + pixels.data[i + 1] * 587 + pixels.data[i + 2] * 114) / 1000;
-                                let value = variant === 'contrast'
-                                    ? Math.max(0, Math.min(255, ((gray - 128) * 1.55) + 128))
-                                    : (gray >= 145 ? 255 : 0);
-                                pixels.data[i] = value;
-                                pixels.data[i + 1] = value;
-                                pixels.data[i + 2] = value;
-                            }
-                            context.putImageData(pixels, 0, 0);
-                        }
-
-                        const ocr = await window.Tesseract.recognize(canvas, 'eng', {
-                            tessedit_char_whitelist: 'ABCDEFGHJKLMNPRSTUVWXYZ0123456789',
-                            tessedit_pageseg_mode: '11'
-                        });
-                        const vin = getVinFromOcrText(ocr && ocr.data && ocr.data.text ? ocr.data.text : '');
-                        if (vin) {
-                            closeVinScanner();
-                            const input = document.getElementById('vin-input');
-                            input.value = vin;
-                            handleVinInput(vin);
-                            showToast('VIN read from label — decoding');
-                            return;
-                        }
-
-                        if (variant === 'normal') continue;
+                    for (const region of ocrRegions) {
+                        await new Promise(resolve => requestAnimationFrame(resolve));
+                        canvas.width = 2400;
+                        canvas.height = 1350;
                         context.fillStyle = '#fff';
                         context.fillRect(0, 0, canvas.width, canvas.height);
                         context.drawImage(frameSource, region.x, region.y, region.w, region.h, 0, 0, canvas.width, canvas.height);
+
+                        const variants = ['normal', 'contrast', 'threshold'];
+                        for (const variant of variants) {
+                            if (variant !== 'normal') {
+                                const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+                                for (let i = 0; i < pixels.data.length; i += 4) {
+                                    const gray = (pixels.data[i] * 299 + pixels.data[i + 1] * 587 + pixels.data[i + 2] * 114) / 1000;
+                                    let value = variant === 'contrast'
+                                        ? Math.max(0, Math.min(255, ((gray - 128) * 1.55) + 128))
+                                        : (gray >= 145 ? 255 : 0);
+                                    pixels.data[i] = value;
+                                    pixels.data[i + 1] = value;
+                                    pixels.data[i + 2] = value;
+                                }
+                                context.putImageData(pixels, 0, 0);
+                            }
+
+                            const ocr = await window.Tesseract.recognize(canvas, 'eng', {
+                                tessedit_char_whitelist: 'ABCDEFGHJKLMNPRSTUVWXYZ0123456789',
+                                tessedit_pageseg_mode: '11'
+                            });
+                            const vin = getVinFromOcrText(ocr && ocr.data && ocr.data.text ? ocr.data.text : '');
+                            if (vin) {
+                                closeVinScanner();
+                                const input = document.getElementById('vin-input');
+                                input.value = vin;
+                                handleVinInput(vin);
+                                showToast('VIN read from label — decoding');
+                                return true;
+                            }
+
+                            if (variant === 'normal') continue;
+                            context.fillStyle = '#fff';
+                            context.fillRect(0, 0, canvas.width, canvas.height);
+                            context.drawImage(frameSource, region.x, region.y, region.w, region.h, 0, 0, canvas.width, canvas.height);
+                        }
                     }
+                } catch (error) {
+                    status.textContent = 'VIN barcode not detected yet. Trying barcode and label text again…';
                 }
-            } catch (error) {
-                status.textContent = 'VIN barcode not detected yet. Trying barcode and label text again…';
             }
 
             if (window.ZXing
@@ -2046,23 +2083,30 @@
                 const canvas = state.vinScannerCanvas || document.createElement('canvas');
                 state.vinScannerCanvas = canvas;
                 const context = canvas.getContext('2d', { willReadFrequently: true });
-                const crops = [
-                    { x: 0, y: 0, w: frameWidth, h: frameHeight },
-                    { x: frameWidth * 0.08, y: frameHeight * 0.28, w: frameWidth * 0.84, h: frameHeight * 0.44 },
-                    { x: frameWidth * 0.14, y: frameHeight * 0.34, w: frameWidth * 0.72, h: frameHeight * 0.28 },
-                    { x: frameWidth * 0.10, y: frameHeight * 0.42, w: frameWidth * 0.80, h: frameHeight * 0.22 },
-                    { x: frameWidth * 0.18, y: frameHeight * 0.46, w: frameWidth * 0.64, h: frameHeight * 0.18 }
-                ];
+                const crops = automatic
+                    ? [
+                        { x: 0, y: 0, w: frameWidth, h: frameHeight },
+                        { x: frameWidth * 0.06, y: frameHeight * 0.22, w: frameWidth * 0.88, h: frameHeight * 0.56 },
+                        { x: frameWidth * 0.12, y: frameHeight * 0.38, w: frameWidth * 0.76, h: frameHeight * 0.34 }
+                    ]
+                    : [
+                        { x: 0, y: 0, w: frameWidth, h: frameHeight },
+                        { x: frameWidth * 0.08, y: frameHeight * 0.28, w: frameWidth * 0.84, h: frameHeight * 0.44 },
+                        { x: frameWidth * 0.14, y: frameHeight * 0.34, w: frameWidth * 0.72, h: frameHeight * 0.28 },
+                        { x: frameWidth * 0.10, y: frameHeight * 0.42, w: frameWidth * 0.80, h: frameHeight * 0.22 },
+                        { x: frameWidth * 0.18, y: frameHeight * 0.46, w: frameWidth * 0.64, h: frameHeight * 0.18 }
+                    ];
 
                 for (const crop of crops) {
                     await new Promise(resolve => requestAnimationFrame(resolve));
-                    canvas.width = 1600;
-                    canvas.height = 900;
+                    if (attempt !== state.vinScannerAttempt) return false;
+                    canvas.width = automatic ? 1280 : 1600;
+                    canvas.height = automatic ? 720 : 900;
                     context.fillStyle = '#fff';
                     context.fillRect(0, 0, canvas.width, canvas.height);
                     context.drawImage(frameSource, crop.x, crop.y, crop.w, crop.h, 0, 0, canvas.width, canvas.height);
 
-                    for (const invert of [false, true]) {
+                    for (const invert of (automatic ? [false] : [false, true])) {
                         if (invert) {
                             const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
                             for (let i = 0; i < pixels.data.length; i += 4) {
@@ -2085,7 +2129,7 @@
                                 input.value = vin;
                                 handleVinInput(vin);
                                 showToast('VIN scanned — decoding');
-                                return;
+                                return true;
                             }
                         } catch (error) {}
                         if (invert) {
@@ -2097,9 +2141,29 @@
                 }
             }
 
-            button.disabled = false;
-            button.textContent = 'Capture & Decode';
-            status.textContent = 'No readable VIN found. Move closer, keep the barcode flat, and try again—or enter the VIN manually.';
+            if (attempt === state.vinScannerAttempt) {
+                if (automatic) {
+                    status.textContent = 'Scanning barcode automatically — keep the code flat, centered, and close to the camera.';
+                } else {
+                    status.textContent = 'No readable VIN found. Move closer, keep the barcode flat, and try again—or enter the VIN manually.';
+                }
+            }
+            return false;
+        }
+
+        function scheduleVinScannerAutoScan(attempt, delay = 1000) {
+            if (attempt !== state.vinScannerAttempt
+                || document.getElementById('vin-scanner-modal').classList.contains('hidden')) {
+                return;
+            }
+
+            state.vinScannerAutoTimer = setTimeout(async () => {
+                state.vinScannerAutoTimer = null;
+                if (attempt !== state.vinScannerAttempt) return;
+
+                await captureVinFrameNow(true);
+                scheduleVinScannerAutoScan(attempt, 1200);
+            }, delay);
         }
 
         async function startVinScanner() {
@@ -2138,59 +2202,10 @@
                 }
 
                 await applyVinScannerAutoFocus(stream);
-
-                const hints = new Map();
-                hints.set(window.ZXing.DecodeHintType.TRY_HARDER, true);
-                if (window.ZXing.DecodeHintType.POSSIBLE_FORMATS && window.ZXing.BarcodeFormat) {
-                    hints.set(window.ZXing.DecodeHintType.POSSIBLE_FORMATS, [
-                        window.ZXing.BarcodeFormat.CODE_128,
-                        window.ZXing.BarcodeFormat.CODE_39,
-                        window.ZXing.BarcodeFormat.CODE_93,
-                        window.ZXing.BarcodeFormat.PDF_417,
-                        window.ZXing.BarcodeFormat.QR_CODE,
-                        window.ZXing.BarcodeFormat.DATA_MATRIX,
-                        window.ZXing.BarcodeFormat.AZTEC,
-                        window.ZXing.BarcodeFormat.CODABAR
-                    ].filter(Boolean));
-                }
-                const reader = new window.ZXing.BrowserMultiFormatReader(hints, 250);
-                reader.timeBetweenDecodingAttempts = 250;
-                state.vinScannerReader = reader;
                 updateCameraVideoOrientation();
-                status.textContent = `Point the ${state.vinScannerFacingMode === 'environment' ? 'rear' : 'front'} camera at the VIN. Tap the barcode to re-focus.`;
-                reader.decodeFromStream(stream, video, (result, error) => {
-                    if (attempt !== state.vinScannerAttempt) return;
-                    if (!result) {
-                        if (error && error.name !== 'NotFoundException' && error.name !== 'ChecksumException'
-                            && error.name !== 'FormatException' && !state.vinScannerErrorShown) {
-                            state.vinScannerErrorShown = true;
-                            status.textContent = 'Camera is active, but the scanner could not read frames. Try closing and reopening the scanner, or enter the VIN manually.';
-                        }
-                        return;
-                    }
-                    const vin = getVinFromBarcode(result.getText());
-                    if (!vin) {
-                        status.textContent = 'Code detected, but it does not contain a valid 17-character VIN. Keep scanning or enter it manually.';
-                        return;
-                    }
-
-                    closeVinScanner();
-                    const input = document.getElementById('vin-input');
-                    input.value = vin;
-                    handleVinInput(vin);
-                    showToast('VIN scanned — decoding');
-                }).catch((error) => {
-                    if (attempt !== state.vinScannerAttempt) return;
-                    if (state.vinScannerReader === reader) {
-                        state.vinScannerReader = null;
-                    }
-                    status.textContent = 'Continuous scanning stopped. Use Capture & Decode or enter the VIN manually.';
-                });
+                status.textContent = `Scanning automatically with the ${state.vinScannerFacingMode === 'environment' ? 'rear' : 'front'} camera. Keep the VIN barcode or QR code flat and centered.`;
+                scheduleVinScannerAutoScan(attempt);
             } catch (error) {
-                if (attempt === state.vinScannerAttempt && state.vinScannerReader) {
-                    state.vinScannerReader.stopContinuousDecode();
-                    state.vinScannerReader = null;
-                }
                 if (scannerStream) {
                     stopVinScannerStream(scannerStream);
                     if (state.vinScannerStream === scannerStream) state.vinScannerStream = null;

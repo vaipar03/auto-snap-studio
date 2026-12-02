@@ -52,7 +52,7 @@ test('OCR normalizes common VIN misreads and extracts the printed VIN', () => {
     assert.match(html, /variants = \['normal', 'contrast', 'threshold'\]/);
 });
 
-test('scanner prefers VIN barcode formats and keeps decode work lightweight', () => {
+test('scanner prefers VIN barcode formats and runs automatic frame decoding', () => {
     assert.match(html, /POSSIBLE_FORMATS/);
     assert.match(html, /CODE_128/);
     assert.match(html, /CODE_39/);
@@ -61,7 +61,12 @@ test('scanner prefers VIN barcode formats and keeps decode work lightweight', ()
     assert.match(html, /Capture & Decode/);
     assert.match(html, /captureVinFrameNow/);
     assert.doesNotMatch(html, /advanced:\s*\[\{\s*zoom/);
-    assert.match(html, /reader\.decodeFromStream\([\s\S]*?\.catch\(/);
+    assert.match(html, /function scheduleVinScannerAutoScan/);
+    assert.match(html, /scheduleVinScannerAutoScan\(attempt\)/);
+    assert.match(html, /async function decodeVinFrame\(automatic, attempt\)/);
+    assert.match(html, /const crops = automatic\s*\?[\s\S]*?frameWidth/);
+    assert.match(html, /if \(!automatic\) \{\s*try \{\s*await loadVinOcrLibrary\(\)/);
+    assert.match(html, /if \(state\.vinScannerAutoTimer\) \{\s*clearTimeout\(state\.vinScannerAutoTimer\)/);
     assert.match(html, /getOrientedCameraFrame\(video, state\.cameraVideoRotation\)/);
     assert.match(html, /barcode crops/);
 });
