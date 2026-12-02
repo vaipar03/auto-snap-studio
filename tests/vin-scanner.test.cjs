@@ -64,9 +64,15 @@ test('scanner prefers VIN barcode formats and runs automatic frame decoding', ()
     assert.match(html, /function scheduleVinScannerAutoScan/);
     assert.match(html, /scheduleVinScannerAutoScan\(attempt\)/);
     assert.match(html, /async function decodeVinFrame\(automatic, attempt\)/);
+    assert.match(html, /video\.srcObject = stream;\s*await video\.play\(\)/);
     assert.match(html, /const crops = automatic\s*\?[\s\S]*?frameWidth/);
     assert.match(html, /if \(!automatic\) \{\s*try \{\s*await loadVinOcrLibrary\(\)/);
     assert.match(html, /if \(state\.vinScannerAutoTimer\) \{\s*clearTimeout\(state\.vinScannerAutoTimer\)/);
+    assert.match(html, /function prepareVinScannerAudio/);
+    assert.match(html, /function playVinScannerDetectionSound/);
+    assert.match(html, /function completeVinScannerDetection/);
+    assert.match(html, /prepareVinScannerAudio\(\);/);
+    assert.match(html, /completeVinScannerDetection\(vin\)/);
     assert.match(html, /getOrientedCameraFrame\(video, state\.cameraVideoRotation\)/);
     assert.match(html, /barcode crops/);
 });
