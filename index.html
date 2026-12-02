@@ -1196,6 +1196,7 @@
             vinScannerLibraryPromise: null,
             vinScannerAttempt: 0,
             vinScannerFacingMode: 'environment',
+            vinScannerErrorShown: false,
             vinScannerCanvas: null,
             vinScannerOcrPromise: null,
             vinScannerTorchMode: 'off',
@@ -2118,6 +2119,7 @@
 
             let scannerStream = null;
             let streamPromise = null;
+            state.vinScannerErrorShown = false;
             try {
                 streamPromise = requestVinScannerStream().then((stream) => {
                     scannerStream = stream;
@@ -2143,6 +2145,7 @@
                     hints.set(window.ZXing.DecodeHintType.POSSIBLE_FORMATS, [
                         window.ZXing.BarcodeFormat.CODE_128,
                         window.ZXing.BarcodeFormat.CODE_39,
+                        window.ZXing.BarcodeFormat.CODE_93,
                         window.ZXing.BarcodeFormat.PDF_417,
                         window.ZXing.BarcodeFormat.QR_CODE,
                         window.ZXing.BarcodeFormat.DATA_MATRIX,
@@ -2150,12 +2153,21 @@
                         window.ZXing.BarcodeFormat.CODABAR
                     ].filter(Boolean));
                 }
-                const reader = new window.ZXing.BrowserMultiFormatReader(hints);
+                const reader = new window.ZXing.BrowserMultiFormatReader(hints, 250);
+                reader.timeBetweenDecodingAttempts = 250;
                 state.vinScannerReader = reader;
                 updateCameraVideoOrientation();
                 status.textContent = `Point the ${state.vinScannerFacingMode === 'environment' ? 'rear' : 'front'} camera at the VIN. Tap the barcode to re-focus.`;
-                reader.decodeFromStream(stream, video, (result) => {
-                    if (!result || attempt !== state.vinScannerAttempt) return;
+                reader.decodeFromStream(stream, video, (result, error) => {
+                    if (attempt !== state.vinScannerAttempt) return;
+                    if (!result) {
+                        if (error && error.name !== 'NotFoundException' && error.name !== 'ChecksumException'
+                            && error.name !== 'FormatException' && !state.vinScannerErrorShown) {
+                            state.vinScannerErrorShown = true;
+                            status.textContent = 'Camera is active, but the scanner could not read frames. Try closing and reopening the scanner, or enter the VIN manually.';
+                        }
+                        return;
+                    }
                     const vin = getVinFromBarcode(result.getText());
                     if (!vin) {
                         status.textContent = 'Code detected, but it does not contain a valid 17-character VIN. Keep scanning or enter it manually.';
