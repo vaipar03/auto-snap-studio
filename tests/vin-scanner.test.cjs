@@ -10,6 +10,31 @@ assert.ok(definition, 'VIN barcode extraction function should exist in index.htm
 const context = {};
 vm.runInNewContext(`${definition[0]}; this.getVinFromBarcode = getVinFromBarcode;`, context);
 const getVinFromBarcode = context.getVinFromBarcode;
+const overlayStart = html.indexOf('        function buildSilhouetteSvg(');
+const overlayEnd = html.indexOf('        function setCategoryFilter(', overlayStart);
+assert.ok(overlayStart >= 0 && overlayEnd > overlayStart, 'Vehicle overlay renderer should exist in index.html');
+const overlayContext = {
+    state: { guideStyle: 'silhouette', outlinerLook: 'modern_sketch' },
+    OUTLINER_LOOKS: [{
+        id: 'modern_sketch',
+        stroke: '#38bdf8',
+        secondary: '#f8fafc',
+        subtle: 'rgba(15,23,42,0.3)',
+        accent: '#22d3ee',
+        groundBracket: 'rgba(148,163,184,0.42)',
+        fillTop: 'rgba(56,189,248,0.04)',
+        dash: '',
+        glow: false
+    }],
+    VEHICLE_GUIDE_SCALE: 1.177,
+    VEHICLE_GUIDE_LANDSCAPE_SCALE: 1.15,
+    window: { matchMedia: () => ({ matches: false }) }
+};
+vm.runInNewContext(
+    `${html.slice(overlayStart, overlayEnd)}; this.buildSilhouetteSvg = buildSilhouetteSvg;`,
+    overlayContext
+);
+const cleanSideOverlay = overlayContext.buildSilhouetteSvg('SUV', 'exterior_side', false);
 
 const vin = '1HGCM82633A004352';
 
@@ -91,4 +116,15 @@ test('VIN scanner includes three flashlight modes and landscape safe areas', () 
     assert.match(html, /id="vin-scanner-content"/);
     assert.match(html, /id="vin-scanner-actions"/);
     assert.match(html, /#vin-scanner-panel[\s\S]*?height:\s*calc\(100dvh/);
+});
+
+test('exterior guide defaults to a clean outline with simplified wheel markers', () => {
+    assert.match(html, /outlinerLook: 'modern_sketch'/);
+    assert.match(html, /id: 'modern_sketch', label: 'Clean Outline'/);
+    assert.match(html, /<span id="guide-style-label">Car Sketch<\/span>/);
+    assert.match(cleanSideOverlay, /SUV DRIVER SIDE PROFILE/);
+    assert.doesNotMatch(cleanSideOverlay, /LOCK AXLE CROSSHAIRS/);
+    assert.doesNotMatch(cleanSideOverlay, /x1="70" y1="154" x2="146" y2="154"/);
+    assert.equal((cleanSideOverlay.match(/<circle cx="108" cy="154"/g) || []).length, 2);
+    assert.equal((cleanSideOverlay.match(/<circle cx="312" cy="154"/g) || []).length, 2);
 });
