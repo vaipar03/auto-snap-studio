@@ -35,6 +35,8 @@ vm.runInNewContext(
     overlayContext
 );
 const cleanSideOverlay = overlayContext.buildSilhouetteSvg('SUV', 'exterior_side', false);
+const cleanFrontQuarterOverlay = overlayContext.buildSilhouetteSvg('SUV', 'exterior_34', false);
+const cleanRearQuarterOverlay = overlayContext.buildSilhouetteSvg('SUV', 'exterior_rear', false);
 
 const vin = '1HGCM82633A004352';
 
@@ -127,4 +129,11 @@ test('exterior guide defaults to a clean outline with simplified wheel markers',
     assert.doesNotMatch(cleanSideOverlay, /x1="70" y1="154" x2="146" y2="154"/);
     assert.equal((cleanSideOverlay.match(/<circle cx="108" cy="154"/g) || []).length, 2);
     assert.equal((cleanSideOverlay.match(/<circle cx="312" cy="154"/g) || []).length, 2);
+});
+
+test('quarter-view overlay labels match the walkaround 2/4 angles', () => {
+    assert.match(cleanFrontQuarterOverlay, /SUV DRIVER SIDE FRONT 2\/4/);
+    assert.match(cleanRearQuarterOverlay, /SUV DRIVER SIDE REAR 2\/4/);
+    assert.doesNotMatch(cleanFrontQuarterOverlay, /FRONT 3\/4/);
+    assert.doesNotMatch(cleanRearQuarterOverlay, /REAR 3\/4/);
 });
